@@ -5456,76 +5456,137 @@
     const _applyBrandLocal = applyBrand;
     applyBrand = function () { _applyBrandLocal(); scheduleCloudSync(); };
 // =========================================================================
-    // TOP HORIZONTAL SLIDER SYNC (ANTI NAIK-TURUN SCROLL)
+    // FLOATING BOTTOM HORIZONTAL SLIDER (SELALU MUNCUL DI BAWAH SAAT SCROLL)
     // =========================================================================
-    function attachTopTableSliders() {
-      document.querySelectorAll('.matrix-scroll').forEach(container => {
-        const parent = container.parentElement;
-        if (!parent) return;
+    (function initFloatingBottomSlider() {
+      let activeContainer = null;
+      let sliderBar = null;
+      let rangeInput = null;
+      let pctText = null;
+      let labelText = null;
+      let btnLeft = null;
+      let btnRight = null;
 
-        let bar = parent.querySelector(':scope > .top-slider-bar');
-        if (!bar) {
-          bar = document.createElement('div');
-          bar.className = 'top-slider-bar no-print';
-          bar.innerHTML = `
-            <button type="button" class="top-slider-btn" data-dir="-1" title="Geser Kiri">
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
-            </button>
-            <input type="range" class="top-slider-range" min="0" max="100" value="0" aria-label="Geser tabel horizontal">
-            <button type="button" class="top-slider-btn" data-dir="1" title="Geser Kanan">
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
-            </button>
-            <span class="text-[11px] font-mono text-slate-400 shrink-0 hidden sm:inline top-slider-pct">0%</span>
-          `;
-          parent.insertBefore(bar, container);
+      const TABLE_LABELS = {
+        'attendance-matrix-container': 'Jadwal',
+        'coverage-monitor-container': 'Rekap Shift',
+        'employee-balance-container': 'Keseimbangan',
+        'ot-late-table-container': 'Lembur/Telat',
+        'payroll-table-container': 'Payroll'
+      };
 
-          const range = bar.querySelector('.top-slider-range');
-          const pctLabel = bar.querySelector('.top-slider-pct');
-          const btnLeft = bar.querySelector('[data-dir="-1"]');
-          const btnRight = bar.querySelector('[data-dir="1"]');
+      function ensureSliderDOM() {
+        if (sliderBar) return;
+        sliderBar = document.createElement('div');
+        sliderBar.id = 'floating-table-slider';
+        sliderBar.className = 'no-print';
+        sliderBar.innerHTML = `
+          <span id="fts-label" class="text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 rounded-full shrink-0 hidden sm:inline">Jadwal</span>
+          <button type="button" id="fts-left" class="fts-btn" title="Geser Kiri">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
+          </button>
+          <input type="range" id="fts-range" min="0" max="100" value="0" aria-label="Geser tabel ke kiri atau kanan">
+          <button type="button" id="fts-right" class="fts-btn" title="Geser Kanan">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
+          </button>
+          <span id="fts-pct" class="text-xs font-mono font-bold text-slate-300 w-10 text-right shrink-0">0%</span>
+        `;
+        document.body.appendChild(sliderBar);
 
-          const syncFromContainer = () => {
-            const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-            if (maxScroll <= 2) {
-              bar.style.display = 'none';
-              return;
-            }
-            bar.style.display = 'flex';
-            range.max = maxScroll;
-            range.value = container.scrollLeft;
-            const pct = Math.round((container.scrollLeft / maxScroll) * 100);
-            if (pctLabel) pctLabel.textContent = pct + '%';
-            btnLeft.disabled = container.scrollLeft <= 1;
-            btnRight.disabled = container.scrollLeft >= maxScroll - 1;
-          };
+        rangeInput = document.getElementById('fts-range');
+        pctText = document.getElementById('fts-pct');
+        labelText = document.getElementById('fts-label');
+        btnLeft = document.getElementById('fts-left');
+        btnRight = document.getElementById('fts-right');
 
-          range.addEventListener('input', () => {
-            container.scrollLeft = Number(range.value);
-          });
+        rangeInput.addEventListener('input', () => {
+          if (!activeContainer) return;
+          activeContainer.scrollLeft = Number(rangeInput.value);
+          updateSliderUI();
+        });
 
-          btnLeft.addEventListener('click', () => {
-            container.scrollBy({ left: -320, behavior: 'smooth' });
-          });
-          btnRight.addEventListener('click', () => {
-            container.scrollBy({ left: 320, behavior: 'smooth' });
-          });
+        btnLeft.addEventListener('click', () => {
+          if (!activeContainer) return;
+          activeContainer.scrollBy({ left: -340, behavior: 'smooth' });
+        });
 
-          container.addEventListener('scroll', syncFromContainer, { passive: true });
-          window.addEventListener('resize', syncFromContainer);
-          container._syncTopSlider = syncFromContainer;
+        btnRight.addEventListener('click', () => {
+          if (!activeContainer) return;
+          activeContainer.scrollBy({ left: 340, behavior: 'smooth' });
+        });
+      }
+
+      function findVisibleScrollableTable() {
+        const containers = Array.from(document.querySelectorAll('.matrix-scroll'));
+        const vh = window.innerHeight || document.documentElement.clientHeight;
+        let best = null;
+        let bestVisibleHeight = 0;
+
+        for (const el of containers) {
+          // Abaikan tab/kartu yang sedang disembunyikan (hidden)
+          if (el.offsetParent === null) continue;
+          const maxScroll = el.scrollWidth - el.clientWidth;
+          if (maxScroll <= 4) continue;
+
+          const rect = el.getBoundingClientRect();
+          const visibleTop = Math.max(0, rect.top);
+          const visibleBottom = Math.min(vh, rect.bottom);
+          const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+
+          if (visibleHeight > bestVisibleHeight) {
+            bestVisibleHeight = visibleHeight;
+            best = el;
+          }
+        }
+        return best;
+      }
+
+      function updateSliderUI() {
+        ensureSliderDOM();
+        const target = findVisibleScrollableTable();
+
+        if (!target) {
+          sliderBar.classList.remove('visible');
+          activeContainer = null;
+          return;
         }
 
-        if (typeof container._syncTopSlider === 'function') {
-          requestAnimationFrame(container._syncTopSlider);
+        if (activeContainer !== target) {
+          if (activeContainer && activeContainer._ftsHandler) {
+            activeContainer.removeEventListener('scroll', activeContainer._ftsHandler);
+          }
+          activeContainer = target;
+          activeContainer._ftsHandler = () => updateSliderUI();
+          activeContainer.addEventListener('scroll', activeContainer._ftsHandler, { passive: true });
         }
-      });
-    }
 
-    // Otomatis pasang & perbarui slider setiap kali tabel di-render ulang
-    const _renderAllOrig = renderAll;
+        const maxScroll = Math.max(1, activeContainer.scrollWidth - activeContainer.clientWidth);
+        const curScroll = activeContainer.scrollLeft;
+
+        sliderBar.classList.add('visible');
+        rangeInput.max = maxScroll;
+        rangeInput.value = curScroll;
+
+        const pct = Math.min(100, Math.max(0, Math.round((curScroll / maxScroll) * 100)));
+        pctText.textContent = pct + '%';
+        if (labelText) {
+          labelText.textContent = TABLE_LABELS[activeContainer.id] || 'Tabel';
+        }
+        btnLeft.disabled = curScroll <= 1;
+        btnRight.disabled = curScroll >= maxScroll - 1;
+      }
+
+      window.addEventListener('scroll', updateSliderUI, { passive: true });
+      window.addEventListener('resize', updateSliderUI, { passive: true });
+      window.updateFloatingTableSlider = updateSliderUI;
+    })();
+
+    const _renderAllWithSlider = renderAll;
     renderAll = function () {
-      _renderAllOrig.apply(this, arguments);
-      attachTopTableSliders();
+      _renderAllWithSlider.apply(this, arguments);
+      if (typeof window.updateFloatingTableSlider === 'function') {
+        requestAnimationFrame(window.updateFloatingTableSlider);
+      }
     };
     
     window.addEventListener('DOMContentLoaded', () => {
