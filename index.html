@@ -5455,7 +5455,79 @@
     saveState = function () { _saveStateLocal(); scheduleCloudSync(); };
     const _applyBrandLocal = applyBrand;
     applyBrand = function () { _applyBrandLocal(); scheduleCloudSync(); };
+// =========================================================================
+    // TOP HORIZONTAL SLIDER SYNC (ANTI NAIK-TURUN SCROLL)
+    // =========================================================================
+    function attachTopTableSliders() {
+      document.querySelectorAll('.matrix-scroll').forEach(container => {
+        const parent = container.parentElement;
+        if (!parent) return;
 
+        let bar = parent.querySelector(':scope > .top-slider-bar');
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.className = 'top-slider-bar no-print';
+          bar.innerHTML = `
+            <button type="button" class="top-slider-btn" data-dir="-1" title="Geser Kiri">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
+            </button>
+            <input type="range" class="top-slider-range" min="0" max="100" value="0" aria-label="Geser tabel horizontal">
+            <button type="button" class="top-slider-btn" data-dir="1" title="Geser Kanan">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
+            </button>
+            <span class="text-[11px] font-mono text-slate-400 shrink-0 hidden sm:inline top-slider-pct">0%</span>
+          `;
+          parent.insertBefore(bar, container);
+
+          const range = bar.querySelector('.top-slider-range');
+          const pctLabel = bar.querySelector('.top-slider-pct');
+          const btnLeft = bar.querySelector('[data-dir="-1"]');
+          const btnRight = bar.querySelector('[data-dir="1"]');
+
+          const syncFromContainer = () => {
+            const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+            if (maxScroll <= 2) {
+              bar.style.display = 'none';
+              return;
+            }
+            bar.style.display = 'flex';
+            range.max = maxScroll;
+            range.value = container.scrollLeft;
+            const pct = Math.round((container.scrollLeft / maxScroll) * 100);
+            if (pctLabel) pctLabel.textContent = pct + '%';
+            btnLeft.disabled = container.scrollLeft <= 1;
+            btnRight.disabled = container.scrollLeft >= maxScroll - 1;
+          };
+
+          range.addEventListener('input', () => {
+            container.scrollLeft = Number(range.value);
+          });
+
+          btnLeft.addEventListener('click', () => {
+            container.scrollBy({ left: -320, behavior: 'smooth' });
+          });
+          btnRight.addEventListener('click', () => {
+            container.scrollBy({ left: 320, behavior: 'smooth' });
+          });
+
+          container.addEventListener('scroll', syncFromContainer, { passive: true });
+          window.addEventListener('resize', syncFromContainer);
+          container._syncTopSlider = syncFromContainer;
+        }
+
+        if (typeof container._syncTopSlider === 'function') {
+          requestAnimationFrame(container._syncTopSlider);
+        }
+      });
+    }
+
+    // Otomatis pasang & perbarui slider setiap kali tabel di-render ulang
+    const _renderAllOrig = renderAll;
+    renderAll = function () {
+      _renderAllOrig.apply(this, arguments);
+      attachTopTableSliders();
+    };
+    
     window.addEventListener('DOMContentLoaded', () => {
       initDateSelects();
       document.getElementById('new-period-start').addEventListener('change', onNewPeriodStartChange);
