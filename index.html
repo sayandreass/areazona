@@ -2958,16 +2958,15 @@
         attendance: ensureEmployeeRecord(period, emp.id).attendance
       }));
     }
-
     // =========================================================================
-    // MESIN JADWAL (mandiri, tidak bergantung pada scheduler.js)
-    //  - Minggu = Senin–Minggu. Potongan minggu di awal/akhir periode dihitung sebagai
-    //    minggu parsial; Off di hari-hari minggu yang sama pada periode sebelumnya ikut dihitung.
-    //  - Tiap karyawan tepat 1 Off per minggu (minggu parsial >= 4 hari juga wajib bila belum ada Off).
-    //  - Off tidak di Sabtu / hari terlarang section, maks. N orang Off per section per hari.
-    //  - Malam -> Pagi dilarang (harus ada Off di antaranya).
-    //  - Kebutuhan shift: BAR 2 Pagi (sisanya Malam). Kitchen & Server (berdasarkan jumlah yang masuk):
-    //    2 orang = 1 Pagi + 1 Malam, 3 orang = 1 Pagi + 2 Malam, 4 orang = 2 Pagi + 2 Malam.
+    // MESIN JADWAL ADIL & MERATA (PER MINGGU + KUMULATIF, BERLAKU SEMUA SECTION)
+    //  - Minggu = Senin–Minggu (potongan awal/akhir periode ikut dihitung).
+    //  - Tiap karyawan 1 Off per minggu (tanpa Sabtu & hari terlarang section,
+    //    jarak antar Off dijaga agar tidak dobel Off Minggu -> Senin).
+    //  - Pembagian Pagi (P) & Malam (M) dioptimalkan per minggu + saldo kumulatif
+    //    agar jumlah P dan M tiap karyawan di dalam section seimbang & adil.
+    //  - Anti-jumping M -> P mutlak untuk karyawan reguler; hanya karyawan yang
+    //    terdaftar di Request Off yang diizinkan jumping jika terpaksa dibutuhkan.
     // =========================================================================
     function getWeekBlocks(period) {
       const n = period.days.length;
@@ -2975,43 +2974,149 @@
       let ws = 0;
       for (let d = 1; d <= n; d++) {
         if (d === n || period.days[d].dow === 1) {
-          blocks.push({ ws, we: d, week: blocks.length + 1 });   // we = batas akhir (eksklusif)
+          blocks.push({ ws, we: d, week: blocks.length + 1 });
           ws = d;
         }
       }
       return blocks;
     }
 
-    // True bila hari ke-idx adalah hari Senin (awal minggu) dan bukan hari pertama periode
     function isWeekStart(period, idx) {
       return idx > 0 && period.days[idx].dow === 1;
     }
 
-    // Off pada hari-hari awal minggu yang sama di periode sebelumnya (bila periode berurutan)
     function carryOffCount(period, empId, history) {
-      const k = (period.days[0].dow + 6) % 7;   // jumlah hari (Senin dst.) sebelum hari pertama periode di minggu itu
+      const k = (period.days[0].dow + 6) % 7;
       if (!k) return 0;
       return ((history && history[empId]) || []).slice(-k).filter(c => c === 'O').length;
     }
 
-    // Pola tetap berdasarkan jumlah yang masuk: 1-2 orang = 1 Pagi, 3 orang = t Pagi (default 1), >= 4 orang = separuh
     function fixedPagiFor(workers, threeWorkersPagi) {
       if (workers >= 4) return Math.floor(workers / 2);
       if (workers === 3) return threeWorkersPagi;
       if (workers === 2) return 1;
       return workers;
     }
+
     function kitchenPagiFor(workers) {
       return fixedPagiFor(workers, Math.min(2, Math.max(1, Number(appState.settings.kitchenPagiTarget) || 1)));
     }
 
-    // Rentang jumlah Pagi yang benar untuk 1 section bila yang masuk = workers orang
     function coverageRange(sec, workers) {
       if (workers <= 0) return [0, 0];
+      if (workers === 1) return [0, 1];
       if (sec === 'BAR') { const p = Math.min(2, workers); return [p, p]; }
       if (sec === 'Kitchen') { const p = Math.min(kitchenPagiFor(workers), workers); return [p, p]; }
       if (sec === 'Server') { const p = Math.min(fixedPagiFor(workers, 1), workers); return [p, p]; }
       return [Math.floor(workers / 2), Math.ceil(workers / 2)];
+    }
+
+    // Bangun semua pola P/M bebas jumping dalam 1 minggu untuk satu karyawan
+    function buildWeeklyPatterns({ emp, b, att, free, prevShift, nextShift, allowJump }) {
+      const W = b.we - b.ws;
+      const dayType = new Array(W);
+      for (let t = 0; t < W; t++) {
+        const d = b.ws + t;
+        const code = att[emp.id][d];
+        if (free(emp, d) && code === '') {
+          dayType[t] = 'FREE';
+        } else if (code === 'P') {
+          dayType[t] = 'LOCKED_P';
+        } else if (code === 'M') {
+          dayType[t] = 'LOCKED_M';
+        } else {
+          // O, S, I, A, atau MD memutus rangkaian shift beruntun sehingga reset kondisi M->P
+          dayType[t] = 'BREAK';
+        }
+      }
+
+      // Pecah hari kerja menjadi segmen-segmen beruntun di antara hari BREAK (O/S/I/A/MD)
+      const segments = [];
+      let s = 0;
+      while (s < W) {
+        if (dayType[s] === 'BREAK') { s++; continue; }
+        let e = s;
+        while (e + 1 < W && dayType[e + 1] !== 'BREAK') e++;
+        segments.push([s, e]);
+        s = e + 1;
+      }
+
+      // Untuk tiap segmen, hasilkan semua susunan (P didahulukan sebelum M agar 0 jump)
+      const segOptions = segments.map(([segS, segE]) => {
+        const opts = [];
+        const mustStartM = !allowJump && segS === 0 && prevShift === 'M';
+        const mustEndP = !allowJump && segE === W - 1 && nextShift === 'P';
+
+        // 1. Pola normal tanpa M->P di dalam segmen: indeks segS..split-1 = 'P', split..segE = 'M'
+        for (let split = segS; split <= segE + 1; split++) {
+          if (mustStartM && split > segS) continue;
+          if (mustEndP && split <= segE) continue;
+          let valid = true;
+          const arr = [];
+          for (let t = segS; t <= segE; t++) {
+            const c = t < split ? 'P' : 'M';
+            if ((dayType[t] === 'LOCKED_P' && c !== 'P') || (dayType[t] === 'LOCKED_M' && c !== 'M')) {
+              valid = false;
+              break;
+            }
+            arr.push(c);
+          }
+          if (valid) opts.push({ segS, segE, arr, jumps: 0 });
+        }
+
+        // 2. Khusus karyawan yang punya Request Off: izinkan opsi 1x M->P jika opsi tanpa jump kosong/terbatas
+        if (allowJump) {
+          for (let mEnd = segS; mEnd < segE; mEnd++) {
+            for (let pEnd = mEnd + 1; pEnd <= segE; pEnd++) {
+              let valid = true;
+              const arr = [];
+              for (let t = segS; t <= segE; t++) {
+                const c = (t <= mEnd) ? 'M' : (t <= pEnd ? 'P' : 'M');
+                if ((dayType[t] === 'LOCKED_P' && c !== 'P') || (dayType[t] === 'LOCKED_M' && c !== 'M')) {
+                  valid = false;
+                  break;
+                }
+                arr.push(c);
+              }
+              if (valid) opts.push({ segS, segE, arr, jumps: 1 });
+            }
+          }
+        }
+
+        // Fallback jika ada kunci manual dari user yang sudah terlanjur M->P
+        if (opts.length === 0) {
+          const arr = [];
+          let jumps = 0;
+          for (let t = segS; t <= segE; t++) {
+            const c = dayType[t] === 'LOCKED_M' ? 'M' : 'P';
+            const prev = t === segS ? (segS === 0 ? prevShift : '') : arr[arr.length - 1];
+            if (prev === 'M' && c === 'P') jumps++;
+            arr.push(c);
+          }
+          opts.push({ segS, segE, arr, jumps });
+        }
+
+        return opts;
+      });
+
+      const basePat = dayType.map(dt => (dt === 'BREAK' ? (att[emp.id][b.ws + dayType.indexOf(dt)] || '') : ''));
+      for (let t = 0; t < W; t++) basePat[t] = att[emp.id][b.ws + t] || '';
+
+      const results = [];
+      const combine = (idx, curPat, jumpSum) => {
+        if (idx === segments.length) {
+          results.push({ pat: curPat.slice(), jumps: jumpSum });
+          return;
+        }
+        for (const opt of segOptions[idx]) {
+          for (let i = 0; i < opt.arr.length; i++) {
+            curPat[opt.segS + i] = opt.arr[i];
+          }
+          combine(idx + 1, curPat, jumpSum + opt.jumps);
+        }
+      };
+      combine(0, basePat, 0);
+      return results;
     }
 
     function localGenerateSchedule({ period, targetEmpIds, startDayIdx = 0, endDayIdx, overwriteExisting = false, ctx = {} }) {
@@ -3027,12 +3132,13 @@
       const blocks = getWeekBlocks(period);
       const att = {};
       const secs = {};
+
       emps.forEach(e => {
         att[e.id] = ensureEmployeeRecord(period, e.id).attendance;
         (secs[e.section] = secs[e.section] || []).push(e);
       });
 
-      // Tentukan sel yang boleh diisi, lalu kosongkan
+      // Kosongkan sel yang masuk cakupan generate (kecuali Request Off & S/I/A)
       const freeSet = new Set();
       emps.forEach(e => {
         if (!targetSet.has(e.id)) return;
@@ -3047,19 +3153,26 @@
 
       // Request Off selalu dipenuhi
       (period.requestOffs || []).forEach(r => {
-        if (targetSet.has(r.empId) && att[r.empId] && r.dayIdx >= startDayIdx && r.dayIdx <= endIdx) att[r.empId][r.dayIdx] = 'O';
+        if (targetSet.has(r.empId) && att[r.empId] && r.dayIdx >= startDayIdx && r.dayIdx <= endIdx) {
+          att[r.empId][r.dayIdx] = 'O';
+        }
       });
 
       const forbidden = sec => (appState.settings.forbiddenOffDays || {})[sec] || [6];
-      const offOk = (e, d) => { const dow = period.days[d].dow; return dow !== 6 && !forbidden(e.section).includes(dow); };
+      const offOk = (e, d) => {
+        const dow = period.days[d].dow;
+        return dow !== 6 && !forbidden(e.section).includes(dow);
+      };
       const offsOn = (sec, d) => secs[sec].reduce((k, e) => k + (att[e.id][d] === 'O' ? 1 : 0), 0);
 
-      // ---- A. Tentukan hari Off: 1 per karyawan per minggu --------------------------------
+      // ---- A. Penentuan Hari Off: 1x per karyawan per minggu, tersebar merata & berjarak sehat ----
       Object.keys(secs).forEach(sec => {
         const members = secs[sec];
         blocks.forEach((b, bi) => {
-          const lo = Math.max(b.ws, startDayIdx), hi = Math.min(b.we - 1, endIdx);
+          const lo = Math.max(b.ws, startDayIdx);
+          const hi = Math.min(b.we - 1, endIdx);
           if (lo > hi || (b.we - b.ws) < 4) return;
+
           const need = members.filter(e => {
             if (!targetSet.has(e.id)) return false;
             let has = bi === 0 ? carryOffCount(period, e.id, history) : 0;
@@ -3076,7 +3189,10 @@
             for (let i = h.length - 1; i >= 0; i--) if (h[i] === 'O') return -(h.length - i);
             return null;
           };
-          const nextOff = e => { for (let d = b.we; d < n; d++) if (att[e.id][d] === 'O') return d; return null; };
+          const nextOff = e => {
+            for (let d = b.we; d < n; d++) if (att[e.id][d] === 'O') return d;
+            return null;
+          };
 
           const cands = new Map();
           need.forEach(e => {
@@ -3085,8 +3201,16 @@
             for (let d = lo; d <= hi; d++) {
               if (!free(e, d) || !offOk(e, d)) continue;
               let cost = 0;
-              if (pv !== null) cost += Math.abs((d - pv) - 7);   // jarak antar Off diusahakan ~7 hari
-              if (nx !== null) cost += Math.abs((nx - d) - 7);
+              if (pv !== null) {
+                const gap = d - pv;
+                cost += Math.abs(gap - 7) * 2;
+                if (gap < 4) cost += (4 - gap) * 45; // Cegah Off berdekatan (mis. Minggu lalu Senin Off lagi)
+              }
+              if (nx !== null) {
+                const gap = nx - d;
+                cost += Math.abs(gap - 7) * 2;
+                if (gap < 4) cost += (4 - gap) * 45;
+              }
               list.push({ d, cost });
             }
             list.sort((x, y) => x.cost - y.cost || x.d - y.d);
@@ -3096,12 +3220,12 @@
           const order = need.slice().sort((x, y) => cands.get(x.id).length - cands.get(y.id).length);
           const cap = {};
           for (let d = lo; d <= hi; d++) cap[d] = Math.max(0, maxOff - offsOn(sec, d));
-          let best = { cost: Infinity, pick: [] };
-          const pick = [];
-          let nodes = 0;
-          // Sebarkan hari Off antar karyawan 1 section sepanjang minggu agar giliran Pagi merata
+
           const existingOffDays = [];
-          for (let d = b.ws; d < b.we; d++) members.forEach(m => { if (att[m.id][d] === 'O') existingOffDays.push(d); });
+          for (let d = b.ws; d < b.we; d++) {
+            members.forEach(m => { if (att[m.id][d] === 'O') existingOffDays.push(d); });
+          }
+
           const evenCost = picks => {
             if (b.we - b.ws < 7) return 0;
             const days = existingOffDays.concat(picks.filter(x => x !== null && x !== undefined)).sort((x, y) => x - y);
@@ -3115,6 +3239,10 @@
             }
             return c * 3;
           };
+
+          let best = { cost: Infinity, pick: [] };
+          const pick = [];
+          let nodes = 0;
           const dfs = (i, cost) => {
             if (cost >= best.cost || nodes++ > 200000) return;
             if (i === order.length) {
@@ -3129,76 +3257,218 @@
               cap[c.d]++;
             }
             pick[i] = null;
-            dfs(i + 1, cost + 1000);   // tidak kebagian hari Off yang sah
+            dfs(i + 1, cost + 1000);
           };
           dfs(0, 0);
-          order.forEach((e, i) => { if (best.pick[i] !== null && best.pick[i] !== undefined) att[e.id][best.pick[i]] = 'O'; });
+          order.forEach((e, i) => {
+            if (best.pick[i] !== null && best.pick[i] !== undefined) att[e.id][best.pick[i]] = 'O';
+          });
         });
       });
 
-      // ---- B. Bagi Pagi / Malam per hari -------------------------------------------------
+      // ---- B. Pembagian Pagi (P) & Malam (M) Adil & Merata per Minggu (Semua Section) ----
       Object.keys(secs).forEach(sec => {
         const members = secs[sec];
+
+        // Saldo surplus/defisit Pagi kumulatif tiap karyawan (diinisialisasi dari riwayat periode sebelumnya)
+        const cumSurplus = {};
+        members.forEach(e => {
+          const h = history[e.id] || [];
+          let hp = 0, hm = 0;
+          h.forEach(c => { if (c === 'P') hp++; else if (c === 'M') hm++; });
+          cumSurplus[e.id] = (hp + hm > 0) ? (hp - (hp + hm) * 0.5) * 0.5 : 0;
+        });
+
+        let soloRunDiff = 0; // Penyeimbang P vs M saat hanya 1 orang masuk (mis. Kitchen 2 staf)
+
         blocks.forEach(b => {
-          const from = Math.max(b.ws, startDayIdx), to = Math.min(b.we - 1, endIdx);
-          if (from > to) return;
-          let runDiff = 0;   // total (Pagi - Malam) section ini pada minggu berjalan
-          for (let d = b.ws; d < from; d++) {
-            members.forEach(e => { if (att[e.id][d] === 'P') runDiff++; else if (att[e.id][d] === 'M') runDiff--; });
-          }
-          for (let d = from; d <= to; d++) {
-            const freeW = members.filter(e => free(e, d) && att[e.id][d] === '');
-            let fixedP = 0, fixedM = 0;
-            members.forEach(e => { const c = att[e.id][d]; if (c === 'P') fixedP++; else if (c === 'M') fixedM++; });
-            if (freeW.length) {
-              const w = fixedP + fixedM + freeW.length;
-              const [rLo, rHi] = coverageRange(sec, w);
-              const pt = rHi > rLo ? (runDiff > 0 ? rLo : rHi) : rLo;
-              const needP = Math.max(0, pt - fixedP);
+          const W = b.we - b.ws;
+          const hasRange = Math.max(b.ws, startDayIdx) <= Math.min(b.we - 1, endIdx);
 
-              const prevCode = e => d > 0 ? att[e.id][d - 1] : ((history[e.id] || []).slice(-1)[0] || '');
-              const nextCode = e => d + 1 < n ? (free(e, d + 1) ? '' : att[e.id][d + 1]) : (nextShifts[e.id] || '');
-              const distOff = e => { for (let k = 1; d + k < n; k++) if (att[e.id][d + k] === 'O') return k; return 8; };
-              const weekP = e => { let c = 0; for (let i = b.ws; i < d; i++) if (att[e.id][i] === 'P') c++; return c; };
+          // Hitung jumlah pekerja & target Pagi pada tiap hari di minggu ini
+          const workers = new Array(W).fill(0);
+          const lockedP = new Array(W).fill(0);
+          const lockedM = new Array(W).fill(0);
 
-              const info = freeW.map(e => {
-                const emp = e;
-                const pref = emp.shiftPreference === 'morning' ? 1.5 : (emp.shiftPreference === 'night' ? -1.5 : 0);
-                return {
-                  e,
-                  canP: prevCode(e) !== 'M',
-                  mustP: nextCode(e) === 'P',
-                  score: distOff(e) + pref - 0.1 * weekP(e)
-                };
-              });
-              const chosen = new Set();
-              info.filter(x => x.mustP && x.canP).forEach(x => chosen.add(x.e.id));
-              info.filter(x => x.canP && !chosen.has(x.e.id)).sort((x, y) => y.score - x.score).forEach(x => {
-                if (chosen.size < needP) chosen.add(x.e.id);
-              });
-              if (chosen.size < needP) {   // kekurangan Pagi: hanya karyawan ber-Request Off yang boleh melompat M -> P
-                info.filter(x => !x.canP && reqEmpIds.has(x.e.id)).sort((x, y) => y.score - x.score).forEach(x => {
-                  if (chosen.size < needP) chosen.add(x.e.id);
-                });
+          for (let t = 0; t < W; t++) {
+            const d = b.ws + t;
+            members.forEach(e => {
+              const c = att[e.id][d];
+              if (free(e, d) && c === '') {
+                workers[t]++;
+              } else if (c === 'P') {
+                workers[t]++;
+                lockedP[t]++;
+              } else if (c === 'M') {
+                workers[t]++;
+                lockedM[t]++;
               }
-              info.forEach(x => { att[x.e.id][d] = chosen.has(x.e.id) ? 'P' : 'M'; });
-            }
-            members.forEach(e => { if (att[e.id][d] === 'P') runDiff++; else if (att[e.id][d] === 'M') runDiff--; });
+            });
           }
+
+          const targetP = new Array(W).fill(0);
+          for (let t = 0; t < W; t++) {
+            const [rLo, rHi] = coverageRange(sec, workers[t]);
+            let pt = rLo;
+            if (rHi > rLo) {
+              pt = soloRunDiff > 0 ? rLo : rHi;
+              soloRunDiff += (pt === 1 ? 1 : -1);
+            }
+            const maxPossibleP = workers[t] - lockedM[t];
+            targetP[t] = Math.max(lockedP[t], Math.min(maxPossibleP, pt));
+          }
+
+          const totalWeekP = targetP.reduce((a, x) => a + x, 0);
+          const totalWeekWork = workers.reduce((a, x) => a + x, 0);
+          const secRatio = totalWeekWork > 0 ? totalWeekP / totalWeekWork : 0.5;
+
+          if (hasRange) {
+            // Bangun pilihan pola mingguan untuk masing-masing anggota section
+            const empChoices = members.map(e => {
+              const prevShift = b.ws > 0 ? att[e.id][b.ws - 1] : ((history[e.id] || []).slice(-1)[0] || '');
+              const nextShift = b.we < n ? (free(e, b.we) ? '' : att[e.id][b.we]) : (nextShifts[e.id] || '');
+              const allowJump = reqEmpIds.has(e.id);
+              const rawOpts = buildWeeklyPatterns({ emp: e, b, att, free, prevShift, nextShift, allowJump });
+
+              let empWorkDays = 0;
+              for (let t = 0; t < W; t++) {
+                const d = b.ws + t;
+                const c = att[e.id][d];
+                if ((free(e, d) && c === '') || c === 'P' || c === 'M') empWorkDays++;
+              }
+              const fairWeekP = empWorkDays * secRatio;
+              const prefBias = e.shiftPreference === 'morning' ? -0.3 : (e.shiftPreference === 'night' ? 0.3 : 0);
+
+              const scored = rawOpts.map(opt => {
+                const weekP = opt.pat.reduce((cnt, c) => cnt + (c === 'P' ? 1 : 0), 0);
+                const projectedSurplus = cumSurplus[e.id] + (weekP - fairWeekP);
+                let transitions = 0;
+                for (let t = 1; t < W; t++) {
+                  if ((opt.pat[t - 1] === 'P' && opt.pat[t] === 'M') || (opt.pat[t - 1] === 'M' && opt.pat[t] === 'P')) {
+                    transitions++;
+                  }
+                }
+                // Prioritas utama: keseimbangan P & M (kuadratik), lalu kelancaran rotasi, dan penalti jump (jika ada)
+                const cost = Math.pow(projectedSurplus + prefBias, 2) * 120 + transitions * 0.25 + opt.jumps * 60;
+                return { pat: opt.pat, cost };
+              });
+
+              scored.sort((x, y) => x.cost - y.cost);
+              return { emp: e, opts: scored };
+            });
+
+            // Urutkan karyawan dari pilihan paling sedikit agar pemangkasan (pruning) secepat kilat
+            empChoices.sort((a, z) => a.opts.length - z.opts.length);
+            const mCount = empChoices.length;
+
+            // Hitung batas minimum & maksimum Pagi dari sisa karyawan untuk pruning eksak
+            const minRemP = Array.from({ length: mCount + 1 }, () => new Array(W).fill(0));
+            const maxRemP = Array.from({ length: mCount + 1 }, () => new Array(W).fill(0));
+            for (let i = mCount - 1; i >= 0; i--) {
+              for (let t = 0; t < W; t++) {
+                let mn = 1, mx = 0;
+                empChoices[i].opts.forEach(o => {
+                  const v = o.pat[t] === 'P' ? 1 : 0;
+                  if (v < mn) mn = v;
+                  if (v > mx) mx = v;
+                });
+                minRemP[i][t] = minRemP[i + 1][t] + mn;
+                maxRemP[i][t] = maxRemP[i + 1][t] + mx;
+              }
+            }
+
+            const curP = new Array(W).fill(0);
+            const chosen = new Array(mCount);
+            let bestCost = Infinity;
+            let bestPick = null;
+            let steps = 0;
+
+            const solveExact = (idx, accCost) => {
+              if (accCost >= bestCost || steps++ > 250000) return;
+              if (idx === mCount) {
+                bestCost = accCost;
+                bestPick = chosen.slice();
+                return;
+              }
+              for (const opt of empChoices[idx].opts) {
+                let feasible = true;
+                for (let t = 0; t < W; t++) {
+                  const np = curP[t] + (opt.pat[t] === 'P' ? 1 : 0);
+                  if (np + minRemP[idx + 1][t] > targetP[t] || np + maxRemP[idx + 1][t] < targetP[t]) {
+                    feasible = false;
+                    break;
+                  }
+                }
+                if (!feasible) continue;
+                for (let t = 0; t < W; t++) if (opt.pat[t] === 'P') curP[t]++;
+                chosen[idx] = opt.pat;
+                solveExact(idx + 1, accCost + opt.cost);
+                for (let t = 0; t < W; t++) if (opt.pat[t] === 'P') curP[t]--;
+              }
+            };
+            solveExact(0, 0);
+
+            // Cadangan lunak jika ada penguncian manual yang membuat targetP eksak tidak tercapai
+            if (!bestPick) {
+              steps = 0;
+              const solveSoft = (idx, accCost) => {
+                if (accCost >= bestCost || steps++ > 150000) return;
+                if (idx === mCount) {
+                  let covErr = 0;
+                  for (let t = 0; t < W; t++) covErr += Math.abs(curP[t] - targetP[t]);
+                  const tot = accCost + covErr * 500;
+                  if (tot < bestCost) {
+                    bestCost = tot;
+                    bestPick = chosen.slice();
+                  }
+                  return;
+                }
+                for (const opt of empChoices[idx].opts) {
+                  for (let t = 0; t < W; t++) if (opt.pat[t] === 'P') curP[t]++;
+                  chosen[idx] = opt.pat;
+                  solveSoft(idx + 1, accCost + opt.cost);
+                  for (let t = 0; t < W; t++) if (opt.pat[t] === 'P') curP[t]--;
+                }
+              };
+              solveSoft(0, 0);
+            }
+
+            if (bestPick) {
+              empChoices.forEach((item, idx) => {
+                const pat = bestPick[idx];
+                for (let t = 0; t < W; t++) {
+                  const d = b.ws + t;
+                  if (free(item.emp, d)) {
+                    att[item.emp.id][d] = pat[t];
+                  }
+                }
+              });
+            }
+          }
+
+          // Perbarui saldo surplus/defisit Pagi kumulatif untuk minggu berikutnya
+          members.forEach(e => {
+            let wp = 0, ww = 0;
+            for (let t = 0; t < W; t++) {
+              const c = att[e.id][b.ws + t];
+              if (c === 'P') { wp++; ww++; }
+              else if (c === 'M') { ww++; }
+            }
+            cumSurplus[e.id] += (wp - ww * secRatio);
+          });
         });
       });
 
       let filled = 0;
-      freeSet.forEach(key => { const [id, d] = key.split(':'); if (att[id][Number(d)]) filled++; });
+      freeSet.forEach(key => {
+        const [id, d] = key.split(':');
+        if (att[id][Number(d)]) filled++;
+      });
       return filled;
     }
 
     // =========================================================================
     // PENEGAK ATURAN (lapisan koreksi setelah generate / tombol Perbaiki Otomatis)
-    //  1. Maksimal 1 Off per karyawan per minggu (Senin–Minggu)
-    //  2. Minggu tanpa Off diberi 1 Off di hari yang diizinkan
-    //  3. Pemerataan Pagi/Malam per hari & per minggu (hanya lewat perubahan yang sah:
-    //     tidak membuat M -> P, tidak menyentuh Request Off / sel yang dipertahankan)
     // =========================================================================
     function enforceScheduleRules({ period, targetEmpIds, startDayIdx = 0, endDayIdx, overwriteExisting = false, beforeMap = {}, ctx = {}, balance = true }) {
       const numDays = period.days.length;
@@ -3236,8 +3506,6 @@
         return n;
       };
 
-      // Sel boleh diubah hanya jika berada di rentang generate, bukan Request Off,
-      // dan (mode timpa aktif ATAU sebelumnya kosong).
       const isMutable = (emp, d) => {
         if (!targetSet.has(emp.id)) return false;
         if (d < startDayIdx || d > endIdx) return false;
@@ -3250,8 +3518,8 @@
 
       const prevOf = (emp, d) => d > 0 ? att[emp.id][d - 1] : ((history[emp.id] || []).slice(-1)[0] || '');
       const nextOf = (emp, d) => d + 1 < numDays ? att[emp.id][d + 1] : (nextShifts[emp.id] || '');
-      const canP = (emp, d) => prevOf(emp, d) !== 'M';   // P hanya sah jika kemarin bukan Malam
-      const canM = (emp, d) => nextOf(emp, d) !== 'P';   // M hanya sah jika besok bukan Pagi
+      const canP = (emp, d) => prevOf(emp, d) !== 'M';
+      const canM = (emp, d) => nextOf(emp, d) !== 'P';
 
       const offAllowedDay = (emp, d) => {
         const dow = period.days[d].dow;
@@ -3266,7 +3534,6 @@
         return P < lo ? lo - P : (P > hi ? P - hi : 0);
       };
 
-      // Ubah sebuah Off menjadi P/M yang paling sesuai kebutuhan section
       const convertOffToWork = (emp, d) => {
         const a = att[emp.id];
         const pw = weekCount(emp, d, 'P');
@@ -3283,7 +3550,6 @@
         setCode(emp, d, opts[0].code);
       };
 
-      // Pilih 1 Off yang dipertahankan dari beberapa Off dalam 1 minggu
       const pickKeep = (emp, cands) => {
         const allowed = cands.filter(d => offAllowedDay(emp, d));
         if (!allowed.length) return null;
@@ -3292,7 +3558,7 @@
         return allowed[0];
       };
 
-      // ---- PASS 1: maksimal 1 Off / minggu ---------------------------------
+      // PASS 1: Maksimal 1 Off / minggu
       allEmps.forEach(emp => {
         if (!targetSet.has(emp.id)) return;
         const a = att[emp.id];
@@ -3301,7 +3567,7 @@
           for (let d = b.ws; d < b.we; d++) if (a[d] === 'O') offs.push(d);
           const carryN = bi === 0 ? carry[emp.id] : 0;
           if (offs.length + carryN <= 1) return;
-          const fixedOffs = offs.filter(d => !isMutable(emp, d));   // Request Off / dipertahankan
+          const fixedOffs = offs.filter(d => !isMutable(emp, d));
           const removable = offs.filter(d => isMutable(emp, d));
           if (!removable.length) return;
           const budget = Math.max(0, 1 - fixedOffs.length - carryN);
@@ -3310,7 +3576,7 @@
         });
       });
 
-      // ---- PASS 2: minggu (>= 4 hari) tanpa Off -> beri 1 Off ----------------
+      // PASS 2: Minggu (>= 4 hari) tanpa Off -> beri 1 Off
       allEmps.forEach(emp => {
         if (!targetSet.has(emp.id)) return;
         const a = att[emp.id];
@@ -3319,7 +3585,7 @@
           if (bi === 0 && carry[emp.id] > 0) return;
           const wk = a.slice(b.ws, b.we);
           if (wk.includes('O')) return;
-          if (wk.some(c => !c || c === 'S' || c === 'I' || c === 'A')) return;   // belum lengkap / ada izin
+          if (wk.some(c => !c || c === 'S' || c === 'I' || c === 'A')) return;
           if (wk.filter(c => c === 'P' || c === 'M').length < 2) return;
           let best = null;
           for (let d = b.ws; d < b.we; d++) {
@@ -3336,7 +3602,7 @@
         });
       });
 
-      // ---- PASS 2b: bereskan M -> P yang tersisa (mis. Off dihapus di antara M dan P) ----
+      // PASS 2b: Bereskan M -> P yang tersisa (kecuali karyawan Request Off)
       allEmps.forEach(emp => {
         if (!targetSet.has(emp.id) || reqOffEmpIds.has(emp.id)) return;
         const a = att[emp.id];
@@ -3344,19 +3610,18 @@
           let fixedOne = false;
           for (let d = 1; d < numDays; d++) {
             if (a[d - 1] !== 'M' || a[d] !== 'P') continue;
-            if (isMutable(emp, d)) { setCode(emp, d, 'M'); fixedOne = true; break; }           // P -> M (maju)
-            if (isMutable(emp, d - 1)) { setCode(emp, d - 1, 'P'); fixedOne = true; break; }   // M -> P (mundur)
+            if (isMutable(emp, d)) { setCode(emp, d, 'M'); fixedOne = true; break; }
+            if (isMutable(emp, d - 1)) { setCode(emp, d - 1, 'P'); fixedOne = true; break; }
           }
           if (!fixedOne) break;
         }
       });
 
-      // ---- PASS 3: pemerataan Pagi/Malam -----------------------------------
+      // PASS 3: Pemerataan Pagi/Malam harian & antar-karyawan di tiap section
       if (balance) {
         Object.keys(bySection).forEach(sec => {
           const secEmps = bySection[sec];
 
-          // Satu hari: dorong jumlah Pagi ke rentang yang benar lewat flip yang sah
           const fixDay = d => {
             for (let guard = 0; guard < 6; guard++) {
               const [lo, hi] = pRange(sec, d);
@@ -3375,116 +3640,16 @@
             }
           };
 
-          // Satu minggu: total Pagi - Malam dibuat mendekati 0 (hari ganjil dibuat bergantian)
-          const weekBalance = (ws, we, from, to) => {
-            for (let guard = 0; guard < 14; guard++) {
-              let D = 0;
-              for (let d = ws; d < we; d++) D += cnt(sec, d, 'P') - cnt(sec, d, 'M');
-              if (Math.abs(D) <= 1) return;
-              let best = null;
-              for (let d = from; d <= to; d++) {
-                const [lo, hi] = pRange(sec, d);
-                const P = cnt(sec, d, 'P');
-                if (D > 0 ? P - 1 < lo : P + 1 > hi) continue;
-                secEmps.forEach(e => {
-                  if (!isMutable(e, d)) return;
-                  const code = att[e.id][d];
-                  if (D > 0 ? (code !== 'P' || !canM(e, d)) : (code !== 'M' || !canP(e, d))) return;
-                  const key = D > 0 ? -weekCount(e, d, 'P') : weekCount(e, d, 'P');
-                  if (!best || key < best.key) best = { e, d, key };
-                });
-              }
-              if (!best) return;
-              setCode(best.e, best.d, D > 0 ? 'M' : 'P');
-            }
-          };
-
           blocks.forEach(b => {
             const from = Math.max(b.ws, startDayIdx);
             const to = Math.min(b.we - 1, endIdx);
             if (from > to) return;
             for (let d = from; d <= to; d++) fixDay(d);
-            if (sec !== 'BAR' && sec !== 'Kitchen' && sec !== 'Server') weekBalance(b.ws, b.we, from, to);
           });
         });
       }
 
       return changed;
-    }
-
-    // Rekap & deteksi masalah jadwal (pengganti ZonaScheduler.analyze)
-    function analyzeScheduleLocal(period, scope, startDayIdx, endDayIdx) {
-      const n = period.days.length;
-      const s = Math.max(0, Math.min(Number(startDayIdx) || 0, n - 1));
-      const e = Math.max(s, Math.min(Number.isFinite(Number(endDayIdx)) ? Number(endDayIdx) : n - 1, n - 1));
-      const emps = getPeriodEmployees(period).filter(x => scope === 'ALL' || x.section === scope);
-      const ctx = getSchedulerContext(period);
-      const maxOff = Number(appState.settings.maxDailyOffPerSection) || 1;
-      const reqOffEmpIds = new Set((period.requestOffs || []).map(r => r.empId));
-      const blocks = getWeekBlocks(period);
-      const att = id => ensureEmployeeRecord(period, id).attendance;
-      const weeks = [], coverageIssues = [], ruleIssues = [], requestIssues = [];
-
-      blocks.forEach((b, bi) => {
-        const ws = Math.max(b.ws, s), we = Math.min(b.we - 1, e);
-        if (ws > we) return;
-        const entries = emps.map(emp => {
-          const a = att(emp.id);
-          let P = 0, M = 0, O = 0, filled = 0;
-          for (let d = ws; d <= we; d++) {
-            const c = a[d];
-            if (c) filled++;
-            if (c === 'P') P++; else if (c === 'M') M++; else if (c === 'O') O++;
-          }
-          const incomplete = filled < (we - ws + 1);
-          return { name: emp.name, section: emp.section, P, M, O, incomplete,
-                   needsBalance: !incomplete && P + M >= 4 && Math.abs(P - M) >= 4 };
-        });
-        weeks.push({ week: b.week, start: ws, end: we, entries });
-
-        // Aturan: maks. 1 Off per minggu (termasuk Off di minggu yang sama pada periode sebelumnya)
-        emps.forEach(emp => {
-          const a = att(emp.id);
-          let offs = bi === 0 ? carryOffCount(period, emp.id, ctx.history) : 0;
-          for (let d = b.ws; d < b.we; d++) if (a[d] === 'O') offs++;
-          if (offs > 1) ruleIssues.push({ name: emp.name, week: b.week, type: 'multi_off_week' });
-        });
-      });
-
-      const sectionSet = [...new Set(emps.map(x => x.section))];
-      sectionSet.forEach(sec => {
-        const members = emps.filter(x => x.section === sec);
-        for (let d = s; d <= e; d++) {
-          let P = 0, M = 0, O = 0, any = false;
-          members.forEach(m => {
-            const c = att(m.id)[d];
-            if (c) any = true;
-            if (c === 'P') P++; else if (c === 'M') M++; else if (c === 'O') O++;
-          });
-          if (!any) continue;
-          const [lo, hi] = coverageRange(sec, P + M);
-          if (P < lo || P > hi) coverageIssues.push({ section: sec, dayIdx: d });
-          if (O > maxOff) ruleIssues.push({ section: sec, dayIdx: d, type: 'max_off_day' });
-        }
-      });
-
-      emps.forEach(emp => {
-        const a = att(emp.id);
-        for (let d = s; d <= e; d++) {
-          if (period.days[d].dow === 6 && a[d] === 'O') ruleIssues.push({ name: emp.name, dayIdx: d, type: 'sat_off' });
-          if (d > 0 && a[d - 1] === 'M' && a[d] === 'P' && !reqOffEmpIds.has(emp.id)) {
-            ruleIssues.push({ name: emp.name, dayIdx: d, type: 'm_to_p' });
-          }
-        }
-      });
-
-      const empIds = new Set(emps.map(x => x.id));
-      (period.requestOffs || []).forEach(r => {
-        if (!empIds.has(r.empId) || r.dayIdx < s || r.dayIdx > e) return;
-        if (att(r.empId)[r.dayIdx] !== 'O') requestIssues.push(r);
-      });
-
-      return { weeks, coverageIssues, ruleIssues, requestIssues };
     }
 
     function generateStrictSmartSchedule({ period, targetEmpIds, startDayIdx = 0, endDayIdx, overwriteExisting = false }) {
@@ -3495,8 +3660,6 @@
       });
 
       const filled = localGenerateSchedule({ period, targetEmpIds, startDayIdx, endDayIdx, overwriteExisting, ctx });
-
-      // Koreksi akhir: maks. 1 Off/minggu, tidak ada M->P, kebutuhan Pagi/Malam per section
       enforceScheduleRules({ period, targetEmpIds, startDayIdx, endDayIdx, overwriteExisting, beforeMap, ctx });
 
       return filled;
