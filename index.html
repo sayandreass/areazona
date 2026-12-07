@@ -5464,5 +5464,219 @@
       cloudInit();
     });
   </script>
+  <!-- ===================================================================== -->
+<!-- FLOATING HORIZONTAL TABLE SLIDER (OTOMATIS UNTUK SEMUA TAB)           -->
+<!-- ===================================================================== -->
+<style>
+  #fts-range {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+  #fts-range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: #1e293b; /* slate-800 */
+    border: 1px solid #334155;
+  }
+  #fts-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 22px;
+    height: 14px;
+    border-radius: 9999px;
+    background: #f59e0b; /* amber-500 */
+    border: 2px solid #0f172a;
+    margin-top: -5px;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
+    transition: transform 0.12s ease, background-color 0.12s ease;
+  }
+  #fts-range:hover::-webkit-slider-thumb,
+  #fts-range:active::-webkit-slider-thumb {
+    background: #fbbf24; /* amber-400 */
+    transform: scale(1.12);
+  }
+  #fts-range::-moz-range-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: #1e293b;
+    border: 1px solid #334155;
+  }
+  #fts-range::-moz-range-thumb {
+    width: 22px;
+    height: 14px;
+    border-radius: 9999px;
+    background: #f59e0b;
+    border: 2px solid #0f172a;
+  }
+</style>
+
+<div id="floating-table-slider" class="no-print hidden fixed bottom-14 sm:bottom-4 left-1/2 -translate-x-1/2 z-30 w-[92vw] max-w-xl bg-slate-900/95 backdrop-blur-md border border-slate-700/90 rounded-2xl px-3 py-2 shadow-2xl shadow-slate-950/90 flex items-center gap-2">
+  <div id="fts-targets" class="flex items-center gap-1 shrink-0"></div>
+
+  <button type="button" id="fts-prev" title="Geser ke kiri" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-slate-700 flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer">
+    ◀
+  </button>
+
+  <input id="fts-range" type="range" min="0" max="100" value="0" aria-label="Geser tabel horizontal" class="flex-1 min-w-0" />
+
+  <button type="button" id="fts-next" title="Geser ke kanan" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-slate-700 flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer">
+    ▶
+  </button>
+
+  <span id="fts-pct" class="text-[11px] font-mono font-bold text-amber-400 w-9 text-right tabular-nums shrink-0">0%</span>
+</div>
+
+<script>
+  (function initFloatingTableSlider() {
+    const bar = document.getElementById('floating-table-slider');
+    const range = document.getElementById('fts-range');
+    const targetsBox = document.getElementById('fts-targets');
+    const pctEl = document.getElementById('fts-pct');
+    const btnPrev = document.getElementById('fts-prev');
+    const btnNext = document.getElementById('fts-next');
+    if (!bar || !range) return;
+
+    let activeEl = null;
+    let rafPending = false;
+
+    const NAME_MAP = {
+      'attendance-matrix-container': 'Absensi',
+      'coverage-monitor-container': 'Coverage',
+      'employee-balance-container': 'Rekap',
+      'ot-late-table-container': 'Lembur/Telat',
+      'payroll-table-container': 'Payroll'
+    };
+
+    function getContainerLabel(el) {
+      if (el.id && NAME_MAP[el.id]) return NAME_MAP[el.id];
+      if (el.closest('#weekly-shift-balance')) return 'Mingguan';
+      if (el.closest('#edit-panel-content')) return 'Edit Gaji';
+      return 'Tabel';
+    }
+
+    function getVisibleWideContainers() {
+      const candidates = document.querySelectorAll('main .matrix-scroll, main .overflow-x-auto');
+      const list = [];
+      candidates.forEach(el => {
+        if (el.offsetParent !== null && el.scrollWidth > el.clientWidth + 4) {
+          list.push(el);
+        }
+      });
+      return list;
+    }
+
+    function updateSliderMetrics() {
+      if (!activeEl) return;
+      const maxScroll = Math.max(0, activeEl.scrollWidth - activeEl.clientWidth);
+      range.max = String(maxScroll);
+      range.value = String(Math.min(maxScroll, Math.round(activeEl.scrollLeft)));
+      const pct = maxScroll > 0 ? Math.round((activeEl.scrollLeft / maxScroll) * 100) : 0;
+      pctEl.textContent = pct + '%';
+    }
+
+    function renderTargetPills(list) {
+      if (list.length <= 1) {
+        const lbl = list[0] ? getContainerLabel(list[0]) : '';
+        targetsBox.innerHTML = lbl
+          ? `<span class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[10px] font-extrabold text-amber-300 uppercase tracking-wide">${lbl}</span>`
+          : '';
+        return;
+      }
+      targetsBox.innerHTML = '';
+      list.forEach(el => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isSelected = el === activeEl;
+        btn.className = isSelected
+          ? 'px-2 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-extrabold cursor-pointer transition'
+          : 'px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-semibold cursor-pointer transition';
+        btn.textContent = getContainerLabel(el);
+        btn.onclick = () => {
+          activeEl = el;
+          renderTargetPills(list);
+          updateSliderMetrics();
+        };
+        targetsBox.appendChild(btn);
+      });
+    }
+
+    function syncFloatingSlider() {
+      rafPending = false;
+      const list = getVisibleWideContainers();
+      if (list.length === 0) {
+        activeEl = null;
+        bar.classList.add('hidden');
+        return;
+      }
+      if (!activeEl || !list.includes(activeEl)) {
+        activeEl = list[0];
+      }
+      bar.classList.remove('hidden');
+      renderTargetPills(list);
+      updateSliderMetrics();
+    }
+
+    function scheduleSync() {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(syncFloatingSlider);
+    }
+
+    // Geser tabel saat slider ditarik
+    range.addEventListener('input', () => {
+      if (!activeEl) return;
+      activeEl.scrollLeft = Number(range.value);
+      updateSliderMetrics();
+    });
+
+    // Tombol geser bertahap kiri/kanan
+    btnPrev.addEventListener('click', () => {
+      if (activeEl) activeEl.scrollBy({ left: -260, behavior: 'smooth' });
+    });
+    btnNext.addEventListener('click', () => {
+      if (activeEl) activeEl.scrollBy({ left: 260, behavior: 'smooth' });
+    });
+
+    // Otomatis pindah fokus & sinkron saat tabel digeser manual atau disentuh
+    document.addEventListener('scroll', (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.matches('main .matrix-scroll, main .overflow-x-auto') && target.scrollWidth > target.clientWidth + 4) {
+        if (activeEl !== target) {
+          activeEl = target;
+          scheduleSync();
+        } else {
+          updateSliderMetrics();
+        }
+      }
+    }, true);
+
+    document.addEventListener('pointerdown', (e) => {
+      const container = e.target instanceof HTMLElement
+        ? e.target.closest('main .matrix-scroll, main .overflow-x-auto')
+        : null;
+      if (container && container.scrollWidth > container.clientWidth + 4 && activeEl !== container) {
+        activeEl = container;
+        scheduleSync();
+      }
+    }, true);
+
+    // Pantau perpindahan tab, perubahan periode, atau render ulang tabel
+    const mainEl = document.querySelector('main');
+    if (mainEl) {
+      new MutationObserver(scheduleSync).observe(mainEl, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'open']
+      });
+    }
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('DOMContentLoaded', scheduleSync);
+    setTimeout(syncFloatingSlider, 150);
+  })();
+</script>
 </body>
 </html>
