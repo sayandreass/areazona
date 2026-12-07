@@ -109,6 +109,87 @@
       }
     }
   </style>
+  <style id="mobile-responsive-patch">
+  @media (max-width: 768px) {
+    body {
+      font-size: 13px;
+      padding-bottom: 76px; /* Ruang aman untuk floating slider bawah */
+    }
+
+    /* 1. Rapatkan padding kontainer utama */
+    .container, main, header, section {
+      padding-left: 10px !important;
+      padding-right: 10px !important;
+    }
+
+    /* 2. Susun header & tombol aksi atas agar tidak meluber ke samping */
+    header > div,
+    .top-bar,
+    .header-actions {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      gap: 8px !important;
+    }
+
+    /* 3. Tab navigasi utama bisa digeser samping (swipe) */
+    nav, [role="tablist"], .tabs-bar {
+      display: flex !important;
+      overflow-x: auto !important;
+      white-space: nowrap !important;
+      -webkit-overflow-scrolling: touch;
+      gap: 6px !important;
+      padding-bottom: 4px;
+    }
+
+    nav button, [role="tab"] {
+      flex: 0 0 auto !important;
+      min-height: 40px;
+      padding: 8px 12px !important;
+      font-size: 12.5px !important;
+    }
+
+    /* 4. Toolbar filter shift & mode isi cepat lebih nyaman disentuh jempol */
+    .quick-fill-bar, .filter-bar {
+      flex-wrap: wrap !important;
+      gap: 6px !important;
+    }
+
+    .quick-fill-bar button, .filter-bar button {
+      min-height: 38px;
+      padding: 6px 10px !important;
+      font-size: 12px !important;
+    }
+
+    /* 5. Tabel jadwal & payroll: kolom nama sticky kiri, sel shift pas di jari */
+    table {
+      font-size: 12px !important;
+    }
+
+    th, td {
+      padding: 6px 5px !important;
+    }
+
+    td button, .shift-cell {
+      min-width: 34px !important;
+      min-height: 34px !important;
+      font-size: 12px !important;
+    }
+
+    /* 6. Grid kartu & form otomatis jadi 1 kolom penuh */
+    .grid, [class*="grid-cols-"] {
+      grid-template-columns: 1fr !important;
+    }
+
+    /* 7. Popup / Modal muat penuh di layar HP */
+    [role="dialog"], .modal-box, .modal-content {
+      width: 95vw !important;
+      max-width: 95vw !important;
+      max-height: 88vh !important;
+      overflow-y: auto !important;
+      padding: 14px !important;
+    }
+  }
+</style>
 </head>
 <body class="min-h-screen flex flex-col bg-slate-950 text-slate-100 selection:bg-amber-500/30 selection:text-amber-200">
 
