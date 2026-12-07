@@ -5455,140 +5455,63 @@
     saveState = function () { _saveStateLocal(); scheduleCloudSync(); };
     const _applyBrandLocal = applyBrand;
     applyBrand = function () { _applyBrandLocal(); scheduleCloudSync(); };
-// =========================================================================
-    // FLOATING BOTTOM HORIZONTAL SLIDER (SELALU MUNCUL DI BAWAH SAAT SCROLL)
-    // =========================================================================
-    (function initFloatingBottomSlider() {
-      let activeContainer = null;
-      let sliderBar = null;
-      let rangeInput = null;
-      let pctText = null;
-      let labelText = null;
-      let btnLeft = null;
-      let btnRight = null;
+/* Floating Bottom Horizontal Table Slider */
+#floating-table-slider {
+  position: fixed;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(24px);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(92vw, 520px);
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
 
-      const TABLE_LABELS = {
-        'attendance-matrix-container': 'Jadwal',
-        'coverage-monitor-container': 'Rekap Shift',
-        'employee-balance-container': 'Keseimbangan',
-        'ot-late-table-container': 'Lembur/Telat',
-        'payroll-table-container': 'Payroll'
-      };
+#floating-table-slider.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
 
-      function ensureSliderDOM() {
-        if (sliderBar) return;
-        sliderBar = document.createElement('div');
-        sliderBar.id = 'floating-table-slider';
-        sliderBar.className = 'no-print';
-        sliderBar.innerHTML = `
-          <span id="fts-label" class="text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 rounded-full shrink-0 hidden sm:inline">Jadwal</span>
-          <button type="button" id="fts-left" class="fts-btn" title="Geser Kiri">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
-          </button>
-          <input type="range" id="fts-range" min="0" max="100" value="0" aria-label="Geser tabel ke kiri atau kanan">
-          <button type="button" id="fts-right" class="fts-btn" title="Geser Kanan">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
-          </button>
-          <span id="fts-pct" class="text-xs font-mono font-bold text-slate-300 w-10 text-right shrink-0">0%</span>
-        `;
-        document.body.appendChild(sliderBar);
+#floating-table-slider #fts-range {
+  flex: 1;
+  accent-color: #f59e0b;
+  cursor: pointer;
+  height: 6px;
+}
 
-        rangeInput = document.getElementById('fts-range');
-        pctText = document.getElementById('fts-pct');
-        labelText = document.getElementById('fts-label');
-        btnLeft = document.getElementById('fts-left');
-        btnRight = document.getElementById('fts-right');
+#floating-table-slider .fts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
 
-        rangeInput.addEventListener('input', () => {
-          if (!activeContainer) return;
-          activeContainer.scrollLeft = Number(rangeInput.value);
-          updateSliderUI();
-        });
+#floating-table-slider .fts-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
+}
 
-        btnLeft.addEventListener('click', () => {
-          if (!activeContainer) return;
-          activeContainer.scrollBy({ left: -340, behavior: 'smooth' });
-        });
-
-        btnRight.addEventListener('click', () => {
-          if (!activeContainer) return;
-          activeContainer.scrollBy({ left: 340, behavior: 'smooth' });
-        });
-      }
-
-      function findVisibleScrollableTable() {
-        const containers = Array.from(document.querySelectorAll('.matrix-scroll'));
-        const vh = window.innerHeight || document.documentElement.clientHeight;
-        let best = null;
-        let bestVisibleHeight = 0;
-
-        for (const el of containers) {
-          // Abaikan tab/kartu yang sedang disembunyikan (hidden)
-          if (el.offsetParent === null) continue;
-          const maxScroll = el.scrollWidth - el.clientWidth;
-          if (maxScroll <= 4) continue;
-
-          const rect = el.getBoundingClientRect();
-          const visibleTop = Math.max(0, rect.top);
-          const visibleBottom = Math.min(vh, rect.bottom);
-          const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-
-          if (visibleHeight > bestVisibleHeight) {
-            bestVisibleHeight = visibleHeight;
-            best = el;
-          }
-        }
-        return best;
-      }
-
-      function updateSliderUI() {
-        ensureSliderDOM();
-        const target = findVisibleScrollableTable();
-
-        if (!target) {
-          sliderBar.classList.remove('visible');
-          activeContainer = null;
-          return;
-        }
-
-        if (activeContainer !== target) {
-          if (activeContainer && activeContainer._ftsHandler) {
-            activeContainer.removeEventListener('scroll', activeContainer._ftsHandler);
-          }
-          activeContainer = target;
-          activeContainer._ftsHandler = () => updateSliderUI();
-          activeContainer.addEventListener('scroll', activeContainer._ftsHandler, { passive: true });
-        }
-
-        const maxScroll = Math.max(1, activeContainer.scrollWidth - activeContainer.clientWidth);
-        const curScroll = activeContainer.scrollLeft;
-
-        sliderBar.classList.add('visible');
-        rangeInput.max = maxScroll;
-        rangeInput.value = curScroll;
-
-        const pct = Math.min(100, Math.max(0, Math.round((curScroll / maxScroll) * 100)));
-        pctText.textContent = pct + '%';
-        if (labelText) {
-          labelText.textContent = TABLE_LABELS[activeContainer.id] || 'Tabel';
-        }
-        btnLeft.disabled = curScroll <= 1;
-        btnRight.disabled = curScroll >= maxScroll - 1;
-      }
-
-      window.addEventListener('scroll', updateSliderUI, { passive: true });
-      window.addEventListener('resize', updateSliderUI, { passive: true });
-      window.updateFloatingTableSlider = updateSliderUI;
-    })();
-
-    const _renderAllWithSlider = renderAll;
-    renderAll = function () {
-      _renderAllWithSlider.apply(this, arguments);
-      if (typeof window.updateFloatingTableSlider === 'function') {
-        requestAnimationFrame(window.updateFloatingTableSlider);
-      }
-    };
-    
+#floating-table-slider .fts-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
     window.addEventListener('DOMContentLoaded', () => {
       initDateSelects();
       document.getElementById('new-period-start').addEventListener('change', onNewPeriodStartChange);
