@@ -5455,63 +5455,7 @@
     saveState = function () { _saveStateLocal(); scheduleCloudSync(); };
     const _applyBrandLocal = applyBrand;
     applyBrand = function () { _applyBrandLocal(); scheduleCloudSync(); };
-/* Floating Bottom Horizontal Table Slider */
-#floating-table-slider {
-  position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%) translateY(24px);
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: min(92vw, 520px);
-  padding: 8px 14px;
-  border-radius: 9999px;
-  background: rgba(15, 23, 42, 0.92);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease, transform 0.2s ease;
-}
 
-#floating-table-slider.visible {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(-50%) translateY(0);
-}
-
-#floating-table-slider #fts-range {
-  flex: 1;
-  accent-color: #f59e0b;
-  cursor: pointer;
-  height: 6px;
-}
-
-#floating-table-slider .fts-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 9999px;
-  background: rgba(30, 41, 59, 0.9);
-  color: #e2e8f0;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  transition: background 0.15s ease, opacity 0.15s ease;
-}
-
-#floating-table-slider .fts-btn:hover:not(:disabled) {
-  background: rgba(245, 158, 11, 0.25);
-  color: #fcd34d;
-}
-
-#floating-table-slider .fts-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
     window.addEventListener('DOMContentLoaded', () => {
       initDateSelects();
       document.getElementById('new-period-start').addEventListener('change', onNewPeriodStartChange);
