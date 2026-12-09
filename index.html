@@ -4,6 +4,105 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zona Tanpa Drama — Absensi, Auto-Jadwal & Payroll</title>
+  <style>
+  /* === ZONA TANPA DRAMA: BUBBLE HOVER & PRESS EFFECT (NO THEME OVERRIDE) === */
+  :root {
+    --ztd-bubble-ring: rgba(255, 255, 255, 0.28);
+    --ztd-bubble-glow: rgba(255, 255, 255, 0.14);
+  }
+
+  /* Target tombol, tab, link aksi & elemen interaktif */
+  button:not([type="checkbox"]):not([type="radio"]),
+  .btn,
+  [role="tab"],
+  a[role="button"],
+  input[type="submit"],
+  input[type="button"] {
+    position: relative;
+    overflow: hidden;
+    will-change: transform, box-shadow;
+    transition:
+      transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 220ms ease !important;
+  }
+
+  /* Kilau gelembung lembut saat kursor diarahkan */
+  button:not([type="checkbox"]):not([type="radio"])::after,
+  .btn::after,
+  [role="tab"]::after,
+  a[role="button"]::after {
+    content: "";
+    position: absolute;
+    inset: -35%;
+    background: radial-gradient(
+      circle at 50% 50%,
+      var(--ztd-bubble-glow) 0%,
+      rgba(255, 255, 255, 0.04) 45%,
+      transparent 70%
+    );
+    opacity: 0;
+    transform: scale(0.45);
+    pointer-events: none;
+    transition:
+      opacity 220ms ease,
+      transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  /* Efek bubble mengembang halus saat kursor mengarah */
+  button:not([type="checkbox"]):not([type="radio"]):hover,
+  .btn:hover,
+  [role="tab"]:hover,
+  a[role="button"]:hover,
+  input[type="submit"]:hover,
+  input[type="button"]:hover {
+    transform: scale(1.045) translateY(-1px) !important;
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.16),
+      0 0 0 3px var(--ztd-bubble-ring) !important;
+  }
+
+  button:not([type="checkbox"]):not([type="radio"]):hover::after,
+  .btn:hover::after,
+  [role="tab"]:hover::after,
+  a[role="button"]:hover::after {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+
+  /* Efek bubble memadat & memantul saat ditekan */
+  button:not([type="checkbox"]):not([type="radio"]):active,
+  .btn:active,
+  [role="tab"]:active,
+  a[role="button"]:active,
+  input[type="submit"]:active,
+  input[type="button"]:active {
+    transform: scale(0.94) translateY(2px) !important;
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.2),
+      0 0 0 5px var(--ztd-bubble-ring) !important;
+    transition:
+      transform 90ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 90ms ease !important;
+  }
+
+  button:not([type="checkbox"]):not([type="radio"]):active::after,
+  .btn:active::after,
+  [role="tab"]:active::after,
+  a[role="button"]:active::after {
+    opacity: 1;
+    transform: scale(0.8);
+    transition: transform 80ms ease, opacity 80ms ease;
+  }
+
+  /* Hormati preferensi reduced motion pengguna */
+  @media (prefers-reduced-motion: reduce) {
+    button, .btn, [role="tab"], a[role="button"],
+    button::after, .btn::after, [role="tab"]::after, a[role="button"]::after {
+      transition: none !important;
+      transform: none !important;
+    }
+  }
+  </style>
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <!-- SheetJS (xlsx) CDN untuk Export Excel -->
