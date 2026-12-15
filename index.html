@@ -1643,8 +1643,8 @@
       return prefix + Math.abs(val).toLocaleString('id-ID');
     }
 
-    function calculateLatenessFine(totalMinutes) {
-      const m = Number(totalMinutes) || 0;
+    function calculateLatenessFine(minutes) {
+      const m = Number(minutes) || 0;
       if (m <= 0) return 0;
       const tiers = [...(appState.settings.lateTiers || [])].sort((a, b) => Number(a.maxMinutes) - Number(b.maxMinutes));
       if (tiers.length === 0) return 0;
@@ -1654,6 +1654,11 @@
         }
       }
       return Number(tiers[tiers.length - 1].fine) || 0;
+    }
+
+    function calculateDailyLatenessDeduction(latenessArr) {
+      if (!Array.isArray(latenessArr)) return 0;
+      return latenessArr.reduce((sum, dailyMin) => sum + calculateLatenessFine(dailyMin), 0);
     }
 
     function getLateTierSummaryText() {
@@ -1702,7 +1707,8 @@
       const sickLeaveDays = countS + countI;
       const sickLeaveDeduction = deductSI ? Math.round(dailyRate * sickLeaveDays) : 0;
       const alpaDeduction = countA * alpaRate;
-      const latenessDeduction = calculateLatenessFine(totalLateMinutes);
+      const latenessDeduction = calculateDailyLatenessDeduction(rec.lateness);
+      const lateDaysCount = rec.lateness.filter(v => (Number(v) || 0) > 0).length;
 
       const overtimePay = Math.round(totalOtHours * otRate);
       const incentive = Number(emp.incentive) || 0;
@@ -1719,6 +1725,7 @@
         totalMasuk,
         totalOtHours,
         totalLateMinutes,
+        lateDaysCount,
         dailyRate: Math.round(dailyRate),
         disciplineAllowance,
         deductedFromAllowance,
@@ -2495,7 +2502,7 @@
       } else {
         btnLate.className = 'px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer bg-amber-500 text-slate-950 shadow-sm';
         btnOt.className = 'px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer text-slate-400 hover:text-white';
-        banner.innerHTML = `<strong class="text-amber-400">Aturan Denda Berjenjang:</strong> ${getLateTierSummaryText()} (Batas toleransi <strong class="text-rose-400">${limit} menit/bulan</strong>).`;
+        banner.innerHTML = `<strong class="text-amber-400">Aturan Denda Per Hari (Berjenjang):</strong> ${getLateTierSummaryText()} <span class="text-slate-400">(dihitung per kejadian harian, bukan akumulasi bulanan • Batas monitor <strong class="text-rose-400">${limit} mnt/bln</strong>)</span>.`;
       }
 
       const period = getActivePeriod();
@@ -2732,7 +2739,7 @@
               <div class="font-mono text-xs font-semibold ${m.latenessDeduction > 0 ? 'text-rose-400' : 'text-slate-600'} tabular-nums">
                 ${m.latenessDeduction > 0 ? '-' + formatRupiah(m.latenessDeduction) : 'Rp 0'}
               </div>
-              <div class="text-[10px] ${m.totalLateMinutes > 150 ? 'text-rose-400 font-bold' : 'text-slate-500'}">${m.totalLateMinutes} mnt</div>
+              <div class="text-[10px] ${m.totalLateMinutes > (Number(appState.settings.monthlyLateLimit) || 150) ? 'text-rose-400 font-bold' : 'text-slate-500'}">${m.totalLateMinutes} mnt (${m.lateDaysCount}x)</div>
             </td>
             <td class="px-3 py-2.5 border-b border-slate-800/70 text-right whitespace-nowrap">
               <div class="font-mono text-xs font-semibold ${m.overtimePay > 0 ? 'text-sky-400' : 'text-slate-600'} tabular-nums">
@@ -2828,7 +2835,7 @@
       document.getElementById('slip-si-deduct').textContent = `- ${formatRupiah(m.sickLeaveDeduction)}`;
       document.getElementById('slip-alpa-label').textContent = `Alpa (${m.countA} hr)`;
       document.getElementById('slip-alpa-deduct').textContent = `- ${formatRupiah(m.alpaDeduction)}`;
-      document.getElementById('slip-late-label').textContent = `Denda Telat (${m.totalLateMinutes} mnt)`;
+      document.getElementById('slip-late-label').textContent = `Denda Telat (${m.totalLateMinutes} mnt • ${m.lateDaysCount}x)`;
       document.getElementById('slip-late-deduct').textContent = `- ${formatRupiah(m.latenessDeduction)}`;
       document.getElementById('slip-deduct-allowance').textContent = `- ${formatRupiah(m.deductedFromAllowance)}`;
       document.getElementById('slip-remaining-allowance').textContent = formatRupiah(m.remainingAllowance);
@@ -2876,7 +2883,7 @@
         `*POTONGAN KEDISIPLINAN:*`,
         `• Sakit/Izin (${m.sickLeaveDays} hr): -${formatRupiah(m.sickLeaveDeduction)}`,
         `• Alpa (${m.countA} hr): -${formatRupiah(m.alpaDeduction)}`,
-        `• Denda Telat (${m.totalLateMinutes} mnt): -${formatRupiah(m.latenessDeduction)}`,
+        `• Denda Telat (${m.totalLateMinutes} mnt / ${m.lateDaysCount}x hari): -${formatRupiah(m.latenessDeduction)}`,
         `• Total Potongan: -${formatRupiah(m.totalDeductions)}`,
         `  ↳ Potong Tj. Disiplin: -${formatRupiah(m.deductedFromAllowance)} (Sisa Tj: ${formatRupiah(m.remainingAllowance)})`,
         ...(m.deductedFromBase > 0 ? [`  ↳ Kelebihan Potong Gaji Pokok: -${formatRupiah(m.deductedFromBase)}`] : []),
@@ -4511,17 +4518,21 @@
         container.innerHTML = `
           <div class="max-w-2xl bg-slate-950/70 p-5 rounded-2xl border border-slate-800 space-y-4">
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-bold text-amber-400">Edit Batas & Jenjang Denda Keterlambatan</h3>
-              <button type="button" onclick="addLateTierRow()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-amber-300 border border-slate-700 text-xs font-bold cursor-pointer">+ Tambah Jenjang Menit</button>
+              <div>
+                <h3 class="text-sm font-bold text-amber-400">Edit Aturan & Jenjang Denda Keterlambatan (Per Hari)</h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">Denda dihitung berdasarkan menit keterlambatan pada <strong class="text-slate-200">masing-masing hari</strong>, lalu ditotal sebulan (bukan dari akumulasi menit bulanan).</p>
+              </div>
+              <button type="button" onclick="addLateTierRow()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-amber-300 border border-slate-700 text-xs font-bold cursor-pointer shrink-0">+ Tambah Jenjang Menit</button>
             </div>
 
             <div>
-              <label class="block text-xs font-semibold text-slate-300 mb-1">Batas Maksimal Toleransi Terlambat per Bulan (Menit)</label>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">Batas Peringatan Akumulasi Terlambat per Bulan (Menit)</label>
               <input type="number" id="cfg-late-limit" min="1" value="${appState.settings.monthlyLateLimit || 150}" class="w-48 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white font-mono font-bold">
+              <p class="text-[10px] text-slate-500 mt-1">Digunakan sebagai indikator status peringatan jika total menit dalam 1 bulan melewati batas ini.</p>
             </div>
 
             <div class="space-y-2.5 pt-2 border-t border-slate-800">
-              <div class="text-xs font-semibold text-slate-300">Daftar Jenjang Menit & Nominal Denda (Gunakan 99999 untuk jenjang tertinggi &gt; batas sebelumnya):</div>
+              <div class="text-xs font-semibold text-slate-300">Daftar Jenjang Menit Harian & Nominal Denda per Kejadian (Gunakan 99999 untuk jenjang tertinggi &gt; batas sebelumnya):</div>
               ${tierRows}
             </div>
 
